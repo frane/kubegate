@@ -25,6 +25,12 @@ class Vendor:
         return f"{self.project_id}.firebaseapp.com"
 
 
+# NOTE: The `api_key` values below are Firebase *Web API keys*. They are NOT
+# secrets: Firebase ships them in every public app build, they only identify
+# the project, and access is governed by Firestore Security Rules (+ App Check),
+# not by the key. They are reproduced here exactly as extracted from the public
+# vendor apps. (GitHub secret scanning flags the Google-key pattern regardless;
+# these alerts are safe to dismiss.)
 VENDORS: dict[str, Vendor] = {
     "avo": Vendor(
         key="avo", name="AVO",
