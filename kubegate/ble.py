@@ -135,7 +135,7 @@ class KubeBleDevice:
     async def refresh(self) -> dict[str, dict]:
         for frame in (info_frame(), group_frame()):
             await self._write(frame)
-            await asyncio.sleep(0.4)
+            await asyncio.sleep(0.8)   # cgrp reply needs ~0.7-0.8s to arrive
         return dict(self._status)
 
     @property
