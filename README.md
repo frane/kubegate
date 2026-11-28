@@ -1,4 +1,4 @@
-# pykube — control your KUBE gate from Python / Home Assistant
+# kubegate — control your KUBE gate from Python / Home Assistant
 
 Local **BLE** and (soon) cloud control for gate automations built on the
 **Key Automation KUBE** WiFi/BLE module — sold under several brands:
@@ -8,7 +8,7 @@ Local **BLE** and (soon) cloud control for gate automations built on the
 Many owners don't realise their "AVO" or "Levada" gate app is the same KUBE
 platform underneath. If your gate uses one of these apps, this library talks to it.
 
-This repo hosts the reusable protocol library (`pykube`). The Home Assistant
+This repo hosts the reusable protocol library (`kubegate`). The Home Assistant
 integration lives in [`ha-kube`](../ha-kube) and builds on it.
 
 ## Status
@@ -23,14 +23,14 @@ pip install -e .
 
 ## Quick start (BLE)
 ```bash
-python -m pykube.cli scan
-python -m pykube.cli status --addr <ADDR> --passkey 0000000000012345
-python -m pykube.cli open   --addr <ADDR> --passkey 0000000000012345
+python -m kubegate.cli scan
+python -m kubegate.cli status --addr <ADDR> --passkey 0000000000012345
+python -m kubegate.cli open   --addr <ADDR> --passkey 0000000000012345
 ```
 
 ```python
 import asyncio
-from pykube.ble import KubeBleDevice
+from kubegate.ble import KubeBleDevice
 
 async def main():
     async with KubeBleDevice("<ADDR>", "0000000000012345") as gate:

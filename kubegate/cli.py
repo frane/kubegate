@@ -1,8 +1,8 @@
 """Tiny CLI: scan, status, and send gate actions over BLE.
 
-    python -m pykube.cli scan
-    python -m pykube.cli status  --addr <ADDR> --passkey 0000000000012345
-    python -m pykube.cli open    --addr <ADDR> --passkey 0000000000012345
+    python -m kubegate.cli scan
+    python -m kubegate.cli status  --addr <ADDR> --passkey 0000000000012345
+    python -m kubegate.cli open    --addr <ADDR> --passkey 0000000000012345
 """
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ async def _run(args) -> None:
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(prog="pykube")
+    p = argparse.ArgumentParser(prog="kubegate")
     p.add_argument("cmd", choices=["scan", "status", *ACTIONS])
     p.add_argument("--addr")
     p.add_argument("--passkey")

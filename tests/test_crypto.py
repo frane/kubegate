@@ -5,8 +5,8 @@ device passkey/serial. The session fixtures are self-consistent: they are
 produced by the verified algorithm for a fake passkey/serial, so they still
 pin the full SessionKeys derivation.
 """
-from pykube.crypto import SessionKeys, encrypt_data, xor
-from pykube.protocol import action_frame, iter_frames
+from kubegate.crypto import SessionKeys, encrypt_data, xor
+from kubegate.protocol import action_frame, iter_frames
 
 
 def test_encrypt_data_vector():

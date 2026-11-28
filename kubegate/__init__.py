@@ -1,4 +1,4 @@
-"""pykube — control Key Automation KUBE gate modules (AVO, Easy, Key Automation, Levada).
+"""kubegate — control Key Automation KUBE gate modules (AVO, Easy, Key Automation, Levada).
 
 Local BLE control is fully supported. Cloud (remote) control and account-based
 discovery are provided by the `cloud` module.
