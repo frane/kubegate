@@ -4,14 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kubegate"
-version = "0.1.0"
+version = "0.1.1"
 description = "Control Key Automation KUBE gate modules (AVO, Easy, Key Automation, Levada) over BLE and cloud."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "Apache-2.0" }
 authors = [{ name = "Frane Bandov", email = "frane.bandov@gmail.com" }]
 keywords = ["kube", "avo", "easy", "levada", "key automation", "gate", "ble", "home assistant"]
-dependencies = ["bleak>=0.21", "cryptography>=41"]
+dependencies = ["bleak>=0.21", "bleak-retry-connector>=3.5", "cryptography>=41"]
 
 [project.optional-dependencies]
 cloud = ["aiohttp>=3.9"]

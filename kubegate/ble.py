@@ -1,12 +1,14 @@
-"""Local BLE transport for a KUBE gate (bleak)."""
+"""Local BLE transport for a KUBE gate (bleak + bleak-retry-connector)."""
 from __future__ import annotations
 
 import asyncio
 import logging
 from typing import Callable
 
-from bleak import BleakClient, BleakScanner
+from bleak import BleakScanner
 from bleak.backends.device import BLEDevice
+from bleak.exc import BleakError
+from bleak_retry_connector import BleakClientWithServiceCache, establish_connection
 
 from . import const
 from .crypto import SessionKeys
@@ -29,22 +31,52 @@ async def discover(timeout: float = 8.0) -> list[BLEDevice]:
 
 
 class KubeBleDevice:
-    """Connect to a KUBE gate over BLE and send encrypted commands."""
+    """Connect to a KUBE gate over BLE and send encrypted commands.
 
-    def __init__(self, address: str, passkey: str) -> None:
-        self.address = address
+    `target` may be a bleak BLEDevice (preferred, e.g. from Home Assistant's
+    bluetooth stack) or a string address (resolved via a scan).
+    """
+
+    def __init__(self, target: BLEDevice | str, passkey: str) -> None:
+        self._target = target
         self.passkey = passkey
-        self._client: BleakClient | None = None
+        self._client: BleakClientWithServiceCache | None = None
         self._keys: SessionKeys | None = None
         self._rx = bytearray()
         self._status: dict[str, dict] = {}
         self._listeners: list[Callable[[str, dict], None]] = []
 
+    @property
+    def _name(self) -> str:
+        t = self._target
+        return getattr(t, "name", None) or getattr(t, "address", None) or str(t)
+
+    @property
+    def is_connected(self) -> bool:
+        return self._client is not None and self._client.is_connected
+
+    async def _resolve_device(self) -> BLEDevice:
+        if isinstance(self._target, BLEDevice):
+            return self._target
+        dev = await BleakScanner.find_device_by_address(str(self._target), timeout=15.0)
+        if dev is None:
+            raise BleakError(f"KUBE gate {self._target} not found")
+        return dev
+
     # ---- lifecycle ----
     async def connect(self) -> None:
-        self._client = BleakClient(self.address)
-        await self._client.connect()
+        device = await self._resolve_device()
+        self._client = await establish_connection(
+            BleakClientWithServiceCache,
+            device,
+            self._name,
+            disconnected_callback=self._on_disconnect,
+        )
         await self._handshake()
+
+    def _on_disconnect(self, _client) -> None:
+        _LOGGER.debug("KUBE %s disconnected", self._name)
+        self._keys = None
 
     async def disconnect(self) -> None:
         if self._client and self._client.is_connected:
@@ -59,13 +91,12 @@ class KubeBleDevice:
     async def _handshake(self) -> None:
         cli = self._client
         assert cli is not None
-        serial_raw = await cli.read_gatt_char(const.CHAR_SERIAL)
-        serial = serial_raw.decode("latin1")
+        serial = (await cli.read_gatt_char(const.CHAR_SERIAL)).decode("latin1")
         nonce = bytes(await cli.read_gatt_char(const.CHAR_NONCE))
         self._keys = SessionKeys(self.passkey, serial, nonce)
         await cli.write_gatt_char(const.CHAR_TOKEN, self._keys.token, response=False)
+        self._rx.clear()
         await cli.start_notify(const.CHAR_STATUS, self._on_notify)
-        # init + info (mirrors the app's startup)
         await self._write(init_frame())
         await asyncio.sleep(0.3)
         await self._write(info_frame())
@@ -73,15 +104,18 @@ class KubeBleDevice:
 
     # ---- io ----
     async def _write(self, frame: bytes) -> None:
-        assert self._client and self._keys
+        if not self._client or not self._keys:
+            raise BleakError("not connected")
         await self._client.write_gatt_char(
             const.CHAR_COMMAND, self._keys.encrypt(frame), response=False
         )
 
     def _on_notify(self, _handle, data: bytearray) -> None:
-        assert self._keys
+        if not self._keys:
+            return
         self._rx.extend(self._keys.decrypt(bytes(data)))
-        frames, self._rx[:] = iter_frames(bytes(self._rx))
+        frames, leftover = iter_frames(bytes(self._rx))
+        self._rx[:] = leftover
         for name, payload in frames:
             if isinstance(payload, dict):
                 self._status[name] = payload
