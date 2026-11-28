@@ -1,15 +1,11 @@
 """Cloud transport + account discovery for KUBE gates.
 
-Covers:
-  * Firebase auth — email/password fully headless; Google/Apple via a refresh
-    token obtained once through the brand's web login (the token is then used
-    headlessly, no browser needed afterwards).
-  * Firestore discovery — read the user's installations and auto-import every
-    gate (passkey, serial, MAC, vendor) plus the RSA installation keypair.
-  * Cloud command envelope — RSA-encrypt the same frames used over BLE and
-    sign them with the installation private key.
-
-Network uses aiohttp so it drops straight into Home Assistant.
+Auth: email/password headless; Google/Apple via a refresh token obtained once
+through the brand web login. Discovery: read the user's installations and
+auto-import each gate (passkey, serial, MAC, vendor, gate public key, ESP
+relay id) plus the RSA installation keypair. Cloud command: encrypt the KUBE
+frame to the gate's public key and sign it with the installation private key,
+then write it to the gate's RTDB relay node.
 """
 from __future__ import annotations
 
@@ -18,10 +14,11 @@ import time
 from dataclasses import dataclass, field
 
 import aiohttp
-from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
-from cryptography.hazmat.primitives.asymmetric.utils import Prehashed
 
+from .const import ACTIONS
+from .protocol import action_frame
 from .vendors import Vendor, get_vendor
 
 IDENTITY = "https://identitytoolkit.googleapis.com/v1"
@@ -29,9 +26,10 @@ SECURETOKEN = "https://securetoken.googleapis.com/v1"
 FIRESTORE = "https://firestore.googleapis.com/v1"
 
 
-# --------------------------------------------------------------------------- #
-# auth
-# --------------------------------------------------------------------------- #
+class AuthError(Exception):
+    pass
+
+
 @dataclass
 class Credentials:
     id_token: str
@@ -52,31 +50,24 @@ class FirebaseAuth:
 
     async def sign_in_password(self, email: str, password: str) -> Credentials:
         url = f"{IDENTITY}/accounts:signInWithPassword?key={self.vendor.api_key}"
-        async with self._s.post(url, json={
-            "email": email, "password": password, "returnSecureToken": True,
-        }) as r:
+        async with self._s.post(url, json={"email": email, "password": password,
+                                           "returnSecureToken": True}) as r:
             data = await r.json()
-            if "idToken" not in data:
-                raise AuthError(data.get("error", {}).get("message", "login failed"))
-        self.creds = Credentials(
-            id_token=data["idToken"], refresh_token=data["refreshToken"],
-            uid=data["localId"], expires_at=time.time() + int(data["expiresIn"]),
-        )
+        if "idToken" not in data:
+            raise AuthError(data.get("error", {}).get("message", "login failed"))
+        self.creds = Credentials(data["idToken"], data["refreshToken"], data["localId"],
+                                 time.time() + int(data["expiresIn"]))
         return self.creds
 
     async def from_refresh_token(self, refresh_token: str) -> Credentials:
-        """Use a refresh token captured from a Google/Apple web login."""
         url = f"{SECURETOKEN}/token?key={self.vendor.api_key}"
-        async with self._s.post(url, data={
-            "grant_type": "refresh_token", "refresh_token": refresh_token,
-        }) as r:
+        async with self._s.post(url, data={"grant_type": "refresh_token",
+                                           "refresh_token": refresh_token}) as r:
             data = await r.json()
-            if "id_token" not in data:
-                raise AuthError(data.get("error", {}).get("message", "refresh failed"))
-        self.creds = Credentials(
-            id_token=data["id_token"], refresh_token=data["refresh_token"],
-            uid=data["user_id"], expires_at=time.time() + int(data["expires_in"]),
-        )
+        if "id_token" not in data:
+            raise AuthError(data.get("error", {}).get("message", "refresh failed"))
+        self.creds = Credentials(data["id_token"], data["refresh_token"], data["user_id"],
+                                 time.time() + int(data["expires_in"]))
         return self.creds
 
     async def valid_token(self) -> str:
@@ -87,21 +78,15 @@ class FirebaseAuth:
         return self.creds.id_token
 
 
-class AuthError(Exception):
-    pass
-
-
-# --------------------------------------------------------------------------- #
-# firestore helpers (REST value decoding)
-# --------------------------------------------------------------------------- #
 def _decode(v: dict):
     if "stringValue" in v: return v["stringValue"]
     if "integerValue" in v: return int(v["integerValue"])
     if "booleanValue" in v: return v["booleanValue"]
     if "doubleValue" in v: return v["doubleValue"]
     if "nullValue" in v: return None
-    if "geoPointValue" in v: return (v["geoPointValue"].get("latitude"), v["geoPointValue"].get("longitude"))
     if "timestampValue" in v: return v["timestampValue"]
+    if "geoPointValue" in v:
+        g = v["geoPointValue"]; return (g.get("latitude"), g.get("longitude"))
     if "mapValue" in v: return {k: _decode(x) for k, x in v["mapValue"].get("fields", {}).items()}
     if "arrayValue" in v: return [_decode(x) for x in v["arrayValue"].get("values", [])]
     return v
@@ -111,20 +96,20 @@ def _fields(doc: dict) -> dict:
     return {k: _decode(v) for k, v in doc.get("fields", {}).items()}
 
 
-# --------------------------------------------------------------------------- #
-# discovery
-# --------------------------------------------------------------------------- #
 @dataclass
 class KubeGate:
     vendor_key: str
     installation_id: str
     name: str
-    serial: str = ""        # central serial (cFFFC)
-    mac: str = ""           # BLE/wifi MAC
-    passkey: str = ""       # 16-digit BLE passkey
-    key_p: str = ""         # RSA prime p (base36) — cloud
-    key_q: str = ""         # RSA prime q (base36) — cloud
-    raw: dict = field(default_factory=dict)  # full installation doc (for relay-node discovery)
+    owner_email: str = ""
+    serial: str = ""
+    mac: str = ""
+    passkey: str = ""        # BLE
+    key_p: str = ""          # user RSA prime p (base36) — cloud sign
+    key_q: str = ""          # user RSA prime q (base36) — cloud sign
+    gate_pem: str = ""       # gate RSA public key (PEM) — cloud msg encrypt
+    esp_auth_id: str = ""    # ESP Firebase uid — RTDB relay node
+    raw: dict = field(default_factory=dict)
 
 
 class KubeCloud:
@@ -144,30 +129,25 @@ class KubeCloud:
 
     async def _query(self, collection: str, field_path: str, value: str) -> list[dict]:
         token = await self.auth.valid_token()
-        body = {"structuredQuery": {
-            "from": [{"collectionId": collection}],
-            "where": {"fieldFilter": {
-                "field": {"fieldPath": field_path}, "op": "EQUAL",
-                "value": {"stringValue": value}}}}}
+        body = {"structuredQuery": {"from": [{"collectionId": collection}],
+                "where": {"fieldFilter": {"field": {"fieldPath": field_path}, "op": "EQUAL",
+                                          "value": {"stringValue": value}}}}}
         async with self._s.post(f"{self._db()}:runQuery", json=body,
                                 headers={"Authorization": f"Bearer {token}"}) as r:
             return [row["document"] for row in await r.json() if "document" in row]
 
     async def rsa_keys(self) -> tuple[str, str]:
-        """Return (keyP, keyQ) from the user's doc."""
         uid = self.auth.creds.uid  # type: ignore[union-attr]
-        doc = await self._get(f"users/{uid}")
-        keys = _fields(doc).get("keys", {})
+        keys = _fields(await self._get(f"users/{uid}")).get("keys", {})
         return keys.get("keyP", ""), keys.get("keyQ", "")
 
     async def discover(self, email: str) -> list[KubeGate]:
-        """Auto-import all gates owned by this account."""
         key_p, key_q = await self.rsa_keys()
-        gates: list[KubeGate] = []
         docs = []
-        for fieldpath in ("clientOwner.email", "proData.ownerEmail"):
-            docs += await self._query("installations", fieldpath, email)
-        seen = set()
+        for fp in ("clientOwner.email", "proData.ownerEmail"):
+            docs += await self._query("installations", fp, email)
+        gates: list[KubeGate] = []
+        seen: set[str] = set()
         for doc in docs:
             iid = doc["name"].rsplit("/", 1)[-1]
             if iid in seen:
@@ -176,51 +156,55 @@ class KubeCloud:
             f = _fields(doc)
             info = f.get("info", {})
             cig = f.get("cig", {})
+            ok = cig.get("ownerKube", {}) if isinstance(cig, dict) else {}
             central = cig.get("central", {}) if isinstance(cig, dict) else {}
+            cparams = central.get("params", {}) if isinstance(central, dict) else {}
+            wifi = ok.get("wifi", {}) if isinstance(ok, dict) else {}
             gates.append(KubeGate(
-                vendor_key=self.vendor.key,
-                installation_id=iid,
-                name=info.get("name") or f.get("proData", {}).get("instName", iid),
-                serial=str(central.get("sn", "")),
-                mac=str(central.get("mac", "") or f.get("androidMac", "")),
-                passkey=str(f.get("passkey", "") or central.get("passkey", "")),
+                vendor_key=self.vendor.key, installation_id=iid,
+                name=info.get("name") or iid, owner_email=email,
+                serial=str(cparams.get("FFFC", "")),
+                mac=str(ok.get("address", "")).split()[-1] if ok.get("address") else "",
+                passkey=str(ok.get("passkey", "")),
                 key_p=key_p, key_q=key_q,
+                gate_pem=str(wifi.get("pem", "")),
+                esp_auth_id=str(wifi.get("authId", "")),
                 raw=f,
             ))
         return gates
 
+    async def send_command(self, gate: KubeGate, action: str) -> dict:
+        """Encrypt + sign a gate action and write it to the RTDB relay node."""
+        if action not in ACTIONS:
+            raise ValueError(f"unknown action {action!r}")
+        env = build_envelope(action_frame(ACTIONS[action]), gate.owner_email,
+                             gate.key_p, gate.key_q, gate.gate_pem)
+        payload = {"com": {**env, "fbTms": {".sv": "timestamp"}}}
+        token = await self.auth.valid_token()
+        url = f"{self.vendor.rtdb_url}{gate.esp_auth_id}.json?auth={token}"
+        async with self._s.patch(url, json=payload) as r:
+            return {"status": r.status, "body": await r.text()}
 
-# --------------------------------------------------------------------------- #
-# cloud command envelope (RSA)
-# --------------------------------------------------------------------------- #
-def _rsa_from_pq(key_p: str, key_q: str) -> rsa.RSAPrivateKey:
+
+def _user_private_key(key_p: str, key_q: str) -> rsa.RSAPrivateKey:
     p = int(key_p, 36); q = int(key_q, 36)
     n = p * q; e = 65537
     d = pow(e, -1, (p - 1) * (q - 1))
-    dmp1 = d % (p - 1); dmq1 = d % (q - 1); iqmp = pow(q, -1, p)
-    pub = rsa.RSAPublicNumbers(e, n)
-    return rsa.RSAPrivateNumbers(p, q, d, dmp1, dmq1, iqmp, pub).private_key()
+    return rsa.RSAPrivateNumbers(
+        p, q, d, d % (p - 1), d % (q - 1), pow(q, -1, p),
+        rsa.RSAPublicNumbers(e, n)).private_key()
 
 
 def build_envelope(frame: bytes, email: str, key_p: str, key_q: str,
-                   tms: int | None = None) -> dict:
-    """Build the signed cloud command envelope for a KUBE frame.
+                   gate_pem: str, tms: int | None = None) -> dict:
+    """Signed cloud command envelope.
 
-    NOTE: msg is RSA-PKCS1v1.5-encrypted with the installation public key and
-    `sign` is an RSA signature over mail+msg+tms. The signature digest is still
-    to be confirmed against a captured sample (SHA-256 assumed).
+    msg  = base64(RSA-PKCS1v1.5-encrypt(gate_public_key, frame))   # only the gate can read
+    sign = base64(RSA-SHA256-sign(user_private_key, mail+msg+tms)) # gate verifies the user
     """
-    priv = _rsa_from_pq(key_p, key_q)
-    pub = priv.public_key()
-    msg_b64 = base64.b64encode(
-        pub.encrypt(frame, padding.PKCS1v15())
-    ).decode()
+    gate_pub = serialization.load_pem_public_key(gate_pem.encode())
+    msg_b64 = base64.b64encode(gate_pub.encrypt(frame, padding.PKCS1v15())).decode()
     tms = tms or int(time.time())
-    signed = f"{email}{msg_b64}{tms}".encode()
-    sig = priv.sign(signed, padding.PKCS1v15(), hashes.SHA256())
-    return {
-        "mail": email,
-        "msg": msg_b64,
-        "tms": tms,
-        "sign": base64.b64encode(sig).decode(),
-    }
+    priv = _user_private_key(key_p, key_q)
+    sig = priv.sign(f"{email}{msg_b64}{tms}".encode(), padding.PKCS1v15(), hashes.SHA256())
+    return {"mail": email, "msg": msg_b64, "tms": tms, "sign": base64.b64encode(sig).decode()}
