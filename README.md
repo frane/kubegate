@@ -13,8 +13,8 @@ integration lives in [`ha-kube`](../ha-kube) and builds on it.
 
 ## Status
 - ✅ **Local BLE**: handshake, encrypted commands (open / close / pedestrian / light), live status — reverse-engineered and verified against real devices.
-- 🚧 **Cloud (remote)**: crypto and command format solved; the RTDB relay path is being finalised.
-- 🚧 **Account discovery**: log in with your brand account to auto-import gates, passkeys and keys.
+- ✅ **Cloud (remote)**: encrypt to the gate's public key + sign with your key, written to the RTDB relay — verified on real hardware.
+- ✅ **Account discovery**: log in with your brand account to auto-import gates, passkeys and keys.
 
 ## Install
 ```bash
