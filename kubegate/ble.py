@@ -16,6 +16,7 @@ from .protocol import action_frame, cpar_frame, info_frame, init_frame, iter_fra
 
 _LOGGER = logging.getLogger(__name__)
 _NAME_HINTS = ("KUBE", "AVO", "LEVADA", "EASY")
+_CHUNK = 16  # the module expects command writes in 16-byte intervals
 
 
 async def discover(timeout: float = 8.0) -> list[BLEDevice]:
@@ -45,6 +46,7 @@ class KubeBleDevice:
         self._rx = bytearray()
         self._status: dict[str, dict] = {}
         self._listeners: list[Callable[[str, dict], None]] = []
+        self.auth_ok: bool | None = None
 
     @property
     def _name(self) -> str:
@@ -89,26 +91,39 @@ class KubeBleDevice:
         self._keys = None
 
     async def _handshake(self) -> None:
+        # Order matches the reference implementation: read serial, subscribe to
+        # status notifications BEFORE auth, read the fresh nonce, derive keys,
+        # write the auth token, then confirm the security state.
         cli = self._client
         assert cli is not None
         serial = (await cli.read_gatt_char(const.CHAR_SERIAL)).decode("latin1")
+        self._rx.clear()
+        await cli.start_notify(const.CHAR_STATUS, self._on_notify)
         nonce = bytes(await cli.read_gatt_char(const.CHAR_NONCE))
         self._keys = SessionKeys(self.passkey, serial, nonce)
         await cli.write_gatt_char(const.CHAR_TOKEN, self._keys.token, response=False)
-        self._rx.clear()
-        await cli.start_notify(const.CHAR_STATUS, self._on_notify)
-        await self._write(init_frame())
-        await asyncio.sleep(0.3)
-        await self._write(info_frame())
-        await asyncio.sleep(0.4)
+        await asyncio.sleep(0.5)
+        try:
+            sec = bytes(await cli.read_gatt_char(const.CHAR_SEC))
+            self.auth_ok = bool(sec and sec[0] == 1)
+        except Exception:  # noqa: BLE001
+            self.auth_ok = None
+        _LOGGER.debug("KUBE %s handshake: auth_ok=%s serial=%r", self._name, self.auth_ok, serial)
+        if self.auth_ok is False:
+            raise BleakError("KUBE gate rejected the BLE authentication (wrong passkey?)")
 
     # ---- io ----
     async def _write(self, frame: bytes) -> None:
+        """Encrypt and write a frame in 16-byte chunks (module requirement)."""
         if not self._client or not self._keys:
             raise BleakError("not connected")
-        await self._client.write_gatt_char(
-            const.CHAR_COMMAND, self._keys.encrypt(frame), response=False
-        )
+        enc = self._keys.encrypt(frame)
+        for i in range(0, len(enc), _CHUNK):
+            await self._client.write_gatt_char(
+                const.CHAR_COMMAND, enc[i:i + _CHUNK], response=False
+            )
+            if i + _CHUNK < len(enc):
+                await asyncio.sleep(0.04)
 
     def _on_notify(self, _handle, data: bytearray) -> None:
         if not self._keys:
@@ -117,10 +132,9 @@ class KubeBleDevice:
         frames, leftover = iter_frames(bytes(self._rx))
         self._rx[:] = leftover
         for name, payload in frames:
+            _LOGGER.debug("KUBE %s rx: %s=%r", self._name, name, payload)
             if isinstance(payload, dict):
                 if name == "cpar":
-                    # Each cpar query answers one key (c77, c76, c6A, ...);
-                    # merge so one refresh accumulates them all.
                     self._status.setdefault("cpar", {}).update(payload)
                 else:
                     self._status[name] = payload
@@ -141,15 +155,25 @@ class KubeBleDevice:
         """Read gate status via `cpar` parameter queries (matches the KUBE app).
 
         c77.1 -> door status (low byte), c76 -> lights/inputs (bit 25 = light on),
-        c6A -> total cycles, c6B -> cycles to maintenance. Responses arrive as
+        c6A -> total cycles, c6B -> cycles to maintenance. Replies arrive as
         cpar={"<key>":<int>} notifications, merged under status["cpar"].
         """
         self._status.pop("cpar", None)
-        await self._write(info_frame())
-        await asyncio.sleep(0.3)
-        for par in const.STATUS_PARAMS:
+        await self._write(init_frame())     # kbinf
+        await asyncio.sleep(0.2)
+        await self._write(info_frame())     # cinf
+        await asyncio.sleep(0.4)
+        for par in const.STATUS_PARAMS:     # c6A, c6B, c76, c77.1
             await self._write(cpar_frame(par))
-            await asyncio.sleep(0.5)  # each cpar reply needs ~0.3-0.5s
+            await asyncio.sleep(0.4)
+        # the replies trickle in via notify; wait until the key ones land
+        for _ in range(30):                 # up to ~3s
+            cpar = self._status.get("cpar") or {}
+            if "cinf" in self._status and "c77" in cpar:
+                break
+            await asyncio.sleep(0.1)
+        _LOGGER.debug("KUBE %s refresh: frames=%s cpar=%s",
+                      self._name, list(self._status), self._status.get("cpar") or {})
         return dict(self._status)
 
     @property

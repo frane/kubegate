@@ -49,6 +49,33 @@ def xor(data: bytes, pad: bytes) -> bytes:
     return bytes(data[i] ^ pad[i % n] for i in range(len(data)))
 
 
+def decode_passkey(raw: str, ble_name: str) -> str:
+    """Decode the BLE passkey as stored in the vendor cloud.
+
+    The cloud stores it as colon-separated byte values ("114:117:...") that are
+    the real 16-character passkey XOR-masked with the last 16 characters of the
+    module's BLE name (e.g. "KUBEAUW 85AC294F0A"). A value that is already
+    plain is returned unchanged; anything that does not decode to printable
+    ASCII is returned as given.
+    """
+    raw = (raw or "").strip()
+    if ":" not in raw:
+        return raw
+    try:
+        data = bytes(int(part) for part in raw.split(":"))
+    except ValueError:
+        return raw
+    mask = (ble_name or "").strip().encode("latin1", "ignore")[-16:]
+    if len(data) != 16 or len(mask) != 16:
+        return raw
+    out = bytes(a ^ b for a, b in zip(data, mask))
+    try:
+        text = out.decode("ascii")
+    except UnicodeDecodeError:
+        return raw
+    return text if text.isprintable() else raw
+
+
 class SessionKeys:
     """Derived keys for one BLE connection."""
 

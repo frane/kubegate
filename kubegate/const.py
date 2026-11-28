@@ -15,6 +15,7 @@ CHAR_MODEL = _c("f1110023")    # read: model string, e.g. "KUBEWF"
 CHAR_NONCE = _c("f1170002")    # read: per-connection 16-byte nonce
 CHAR_SERIAL = _c("f1170003")   # read: serial/mac ascii, e.g. "0000AABBCCDDEEFF"
 CHAR_TOKEN = _c("f1170005")    # write: auth token (handshake)
+CHAR_SEC = _c("f1170006")     # read: security/auth state (1 = authenticated)
 
 # Gate action values (central command "C30B"), matching the app's "com" bitmask.
 CMD_OPEN = 1          # ONLY_OPEN (deterministic open; preferred for a cover)

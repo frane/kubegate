@@ -20,6 +20,7 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from .const import ACTIONS
 from .protocol import action_frame
 from .vendors import Vendor, get_vendor
+from .crypto import decode_passkey
 
 IDENTITY = "https://identitytoolkit.googleapis.com/v1"
 SECURETOKEN = "https://securetoken.googleapis.com/v1"
@@ -165,7 +166,7 @@ class KubeCloud:
                 name=info.get("name") or iid, owner_email=email,
                 serial=str(cparams.get("FFFC", "")),
                 mac=str(ok.get("address", "")).split()[-1] if ok.get("address") else "",
-                passkey=str(ok.get("passkey", "")),
+                passkey=decode_passkey(str(ok.get("passkey", "")), str(ok.get("address", ""))),
                 key_p=key_p, key_q=key_q,
                 gate_pem=str(wifi.get("pem", "")),
                 esp_auth_id=str(wifi.get("authId", "")),
