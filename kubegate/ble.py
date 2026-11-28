@@ -19,6 +19,14 @@ _NAME_HINTS = ("KUBE", "AVO", "LEVADA", "EASY")
 _CHUNK = 16  # the module expects command writes in 16-byte intervals
 
 
+class KubeProtocolError(BleakError):
+    """The gate returned handshake data of an unexpected shape."""
+
+
+class KubeAuthError(BleakError):
+    """The gate rejected the authentication token."""
+
+
 async def discover(timeout: float = 8.0) -> list[BLEDevice]:
     """Return BLE devices that look like a KUBE gate module."""
     found: list[BLEDevice] = []
@@ -94,13 +102,26 @@ class KubeBleDevice:
         # Order matches the reference implementation: read serial, subscribe to
         # status notifications BEFORE auth, read the fresh nonce, derive keys,
         # write the auth token, then confirm the security state.
+        # Nothing is written unless serial and nonce have the expected shape:
+        # the token characteristic holds exactly 16 bytes.
         cli = self._client
         assert cli is not None
-        serial = (await cli.read_gatt_char(const.CHAR_SERIAL)).decode("latin1")
+        raw_serial = bytes(await cli.read_gatt_char(const.CHAR_SERIAL))
+        if len(raw_serial) != 16 or not raw_serial.isascii() or not raw_serial.decode("ascii").isprintable():
+            raise KubeProtocolError(
+                f"unexpected serial from the gate ({len(raw_serial)} bytes); not authenticating"
+            )
+        serial = raw_serial.decode("ascii")
         self._rx.clear()
         await cli.start_notify(const.CHAR_STATUS, self._on_notify)
         nonce = bytes(await cli.read_gatt_char(const.CHAR_NONCE))
+        if len(nonce) != 16:
+            raise KubeProtocolError(
+                f"unexpected nonce from the gate ({len(nonce)} bytes); not authenticating"
+            )
         self._keys = SessionKeys(self.passkey, serial, nonce)
+        if len(self._keys.token) != 16:
+            raise KubeProtocolError("derived auth token is not 16 bytes; not writing it")
         await cli.write_gatt_char(const.CHAR_TOKEN, self._keys.token, response=False)
         await asyncio.sleep(0.5)
         try:
@@ -108,9 +129,9 @@ class KubeBleDevice:
             self.auth_ok = bool(sec and sec[0] == 1)
         except Exception:  # noqa: BLE001
             self.auth_ok = None
-        _LOGGER.debug("KUBE %s handshake: auth_ok=%s serial=%r", self._name, self.auth_ok, serial)
+        _LOGGER.debug("KUBE %s handshake: auth_ok=%s", self._name, self.auth_ok)
         if self.auth_ok is False:
-            raise BleakError("KUBE gate rejected the BLE authentication (wrong passkey?)")
+            raise KubeAuthError("KUBE gate rejected the BLE authentication (wrong passkey?)")
 
     # ---- io ----
     async def _write(self, frame: bytes) -> None:
