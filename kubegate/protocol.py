@@ -33,6 +33,14 @@ def info_frame() -> bytes:
     return build_frame("cinf")
 
 
+def group_frame() -> bytes:
+    return build_frame("cgrp")
+
+
+def data_frame() -> bytes:
+    return build_frame("cdat")
+
+
 def init_frame() -> bytes:
     return build_frame("kbinf")
 

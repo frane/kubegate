@@ -17,4 +17,4 @@ __all__ = [
     "VENDORS", "DEFAULT_VENDOR", "Vendor", "get_vendor",
 ]
 
-__version__ = "0.1.1"
+__version__ = "0.1.2"

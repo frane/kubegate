@@ -74,3 +74,19 @@ def ha_cover_state(cstate: int) -> str:
     if is_closed(cstate):
         return "closed"
     return "open"  # safest default for a gate in an indeterminate/stopped state
+
+
+# --- live gate position (this firmware) ---
+# cinf.cstate is static (always 17); the reliable open/closed signal is the
+# receiver output state in the `cgrp` frame: r6 == 0 -> closed, else -> open.
+def gate_is_closed(status: dict) -> bool | None:
+    cgrp = status.get("cgrp") or {}
+    r6 = cgrp.get("r6")
+    if r6 is None:
+        return None
+    return r6 == 0
+
+
+def gate_is_open(status: dict) -> bool | None:
+    closed = gate_is_closed(status)
+    return None if closed is None else not closed

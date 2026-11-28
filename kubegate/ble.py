@@ -12,7 +12,7 @@ from bleak_retry_connector import BleakClientWithServiceCache, establish_connect
 
 from . import const
 from .crypto import SessionKeys
-from .protocol import action_frame, info_frame, init_frame, iter_frames
+from .protocol import action_frame, group_frame, info_frame, init_frame, iter_frames
 
 _LOGGER = logging.getLogger(__name__)
 _NAME_HINTS = ("KUBE", "AVO", "LEVADA", "EASY")
@@ -133,8 +133,9 @@ class KubeBleDevice:
         await self._write(action_frame(const.ACTIONS[name]))
 
     async def refresh(self) -> dict[str, dict]:
-        await self._write(info_frame())
-        await asyncio.sleep(0.5)
+        for frame in (info_frame(), group_frame()):
+            await self._write(frame)
+            await asyncio.sleep(0.4)
         return dict(self._status)
 
     @property
