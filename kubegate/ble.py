@@ -12,7 +12,7 @@ from bleak_retry_connector import BleakClientWithServiceCache, establish_connect
 
 from . import const
 from .crypto import SessionKeys
-from .protocol import action_frame, group_frame, info_frame, init_frame, iter_frames
+from .protocol import action_frame, cpar_frame, info_frame, init_frame, iter_frames
 
 _LOGGER = logging.getLogger(__name__)
 _NAME_HINTS = ("KUBE", "AVO", "LEVADA", "EASY")
@@ -118,7 +118,12 @@ class KubeBleDevice:
         self._rx[:] = leftover
         for name, payload in frames:
             if isinstance(payload, dict):
-                self._status[name] = payload
+                if name == "cpar":
+                    # Each cpar query answers one key (c77, c76, c6A, ...);
+                    # merge so one refresh accumulates them all.
+                    self._status.setdefault("cpar", {}).update(payload)
+                else:
+                    self._status[name] = payload
             for cb in self._listeners:
                 cb(name, payload if isinstance(payload, dict) else {})
 
@@ -127,15 +132,24 @@ class KubeBleDevice:
         self._listeners.append(cb)
 
     async def action(self, name: str) -> None:
-        """Send a gate action: open / close / pedestrian / light."""
+        """Send a gate action: open / close / toggle / pedestrian / light."""
         if name not in const.ACTIONS:
             raise ValueError(f"unknown action {name!r}; use {list(const.ACTIONS)}")
         await self._write(action_frame(const.ACTIONS[name]))
 
     async def refresh(self) -> dict[str, dict]:
-        for frame in (info_frame(), group_frame()):
-            await self._write(frame)
-            await asyncio.sleep(0.8)   # cgrp reply needs ~0.7-0.8s to arrive
+        """Read gate status via `cpar` parameter queries (matches the KUBE app).
+
+        c77.1 -> door status (low byte), c76 -> lights/inputs (bit 25 = light on),
+        c6A -> total cycles, c6B -> cycles to maintenance. Responses arrive as
+        cpar={"<key>":<int>} notifications, merged under status["cpar"].
+        """
+        self._status.pop("cpar", None)
+        await self._write(info_frame())
+        await asyncio.sleep(0.3)
+        for par in const.STATUS_PARAMS:
+            await self._write(cpar_frame(par))
+            await asyncio.sleep(0.5)  # each cpar reply needs ~0.3-0.5s
         return dict(self._status)
 
     @property

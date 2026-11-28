@@ -7,14 +7,14 @@ from __future__ import annotations
 
 from .const import ACTIONS
 from .crypto import SessionKeys, encrypt_data, xor
-from .protocol import action_frame, build_frame, info_frame, init_frame, iter_frames
+from .protocol import action_frame, build_frame, cpar_frame, info_frame, init_frame, iter_frames
 from .vendors import VENDORS, DEFAULT_VENDOR, Vendor, get_vendor
 
 __all__ = [
     "ACTIONS",
     "SessionKeys", "encrypt_data", "xor",
-    "action_frame", "build_frame", "info_frame", "init_frame", "iter_frames",
+    "action_frame", "build_frame", "cpar_frame", "info_frame", "init_frame", "iter_frames",
     "VENDORS", "DEFAULT_VENDOR", "Vendor", "get_vendor",
 ]
 
-__version__ = "0.1.3"
+__version__ = "0.1.4"

@@ -16,20 +16,29 @@ CHAR_NONCE = _c("f1170002")    # read: per-connection 16-byte nonce
 CHAR_SERIAL = _c("f1170003")   # read: serial/mac ascii, e.g. "0000AABBCCDDEEFF"
 CHAR_TOKEN = _c("f1170005")    # write: auth token (handshake)
 
-# Gate action values (central command "C30B"). Match the app's "com" capability bitmask.
-CMD_OPEN = 8        # OPEN_CLOSE_TOGGLE (opens from closed)
-CMD_CLOSE = 4
-CMD_PEDESTRIAN = 128
-CMD_LIGHT = 256
+# Gate action values (central command "C30B"), matching the app's "com" bitmask.
+CMD_OPEN = 1          # ONLY_OPEN (deterministic open; preferred for a cover)
+CMD_CLOSE = 4         # ONLY_CLOSE
+CMD_TOGGLE = 8        # OPEN_CLOSE_TOGGLE
+CMD_PEDESTRIAN = 128  # OPEN_SLIGHTLY_OR_CLOSE (pedestrian / single leaf)
+CMD_LIGHT = 256       # LIGHTS
 
 ACTIONS = {
     "open": CMD_OPEN,
     "close": CMD_CLOSE,
+    "toggle": CMD_TOGGLE,
     "pedestrian": CMD_PEDESTRIAN,
     "light": CMD_LIGHT,
 }
 
 CENTRAL_CMD = "C30B"  # action opcode used in {"cmd": CENTRAL_CMD, "val": N}
+
+# Status read: `cpar` parameter queries (response arrives as cpar={"<key>":<int>}).
+# Verified against the KUBE app:
+#   c77 low byte  -> door status (see states.DOOR_STATUS_LABELS)
+#   c76 bit 25    -> courtesy light on/off
+#   c6A / c6B     -> total cycles / cycles-to-maintenance
+STATUS_PARAMS = ("c6A", "c6B", "c76", "c77.1")
 
 # Frame delimiters
 FRAME_START = b"@"

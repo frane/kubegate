@@ -41,6 +41,11 @@ def data_frame() -> bytes:
     return build_frame("cdat")
 
 
+def cpar_frame(par: str) -> bytes:
+    """Request a device parameter, e.g. cpar={"par":"c77.1"} (gate door status)."""
+    return build_frame('cpar={"par":"' + par + '"}')
+
+
 def init_frame() -> bytes:
     return build_frame("kbinf")
 
