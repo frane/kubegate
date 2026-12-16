@@ -39,6 +39,66 @@ async def discover(timeout: float = 8.0) -> list[BLEDevice]:
     return found
 
 
+def _shape(data) -> str:
+    if data is None:
+        return "absent"
+    if isinstance(data, Exception):
+        return f"read failed: {type(data).__name__}"
+    printable = all(32 <= b < 127 for b in data)
+    return f"{len(data)} bytes{', printable' if data and printable else ''}"
+
+
+async def probe(target: BLEDevice | str, timeout: float = 20.0) -> dict:
+    """Read-only look at a module: its GATT layout and model string.
+
+    Writes nothing and subscribes to nothing, so it is safe on a module variant
+    this library does not know. Never raises; problems are reported in the
+    result. Identifying values (serial, nonce) are reported by shape only.
+    """
+    report: dict = {"connected": False}
+    client = None
+    try:
+        dev = target if isinstance(target, BLEDevice) else \
+            await BleakScanner.find_device_by_address(str(target), timeout=15.0)
+        if dev is None:
+            report["error"] = "device not found"
+            return report
+        client = await asyncio.wait_for(
+            establish_connection(BleakClientWithServiceCache, dev, dev.name or dev.address,
+                                 max_attempts=2), timeout)
+        report["connected"] = True
+        chars = {ch.uuid.lower(): ch for svc in client.services for ch in svc.characteristics}
+        report["services"] = {svc.uuid: {ch.uuid: sorted(ch.properties) for ch in svc.characteristics}
+                              for svc in client.services}
+        report["kube_profile"] = all(u in chars for u in (
+            const.CHAR_STATUS, const.CHAR_COMMAND, const.CHAR_NONCE, const.CHAR_SERIAL, const.CHAR_TOKEN))
+
+        async def read(uuid: str):
+            if uuid not in chars:
+                return None
+            try:
+                return bytes(await asyncio.wait_for(client.read_gatt_char(uuid), 8.0))
+            except Exception as err:  # noqa: BLE001
+                return err
+
+        model = await read(const.CHAR_MODEL)
+        report["model"] = (model.decode("ascii", "replace").strip("\x00 ")
+                           if isinstance(model, bytes) else _shape(model))
+        report["serial"] = _shape(await read(const.CHAR_SERIAL))
+        report["nonce"] = _shape(await read(const.CHAR_NONCE))
+        sec = await read(const.CHAR_SEC)
+        report["security_state"] = sec.hex() if isinstance(sec, bytes) else _shape(sec)
+    except Exception as err:  # noqa: BLE001
+        report["error"] = f"{type(err).__name__}: {err}"[:200]
+    finally:
+        if client is not None:
+            try:
+                await client.disconnect()
+            except Exception:  # noqa: BLE001
+                pass
+    return report
+
+
 class KubeBleDevice:
     """Connect to a KUBE gate over BLE and send encrypted commands.
 

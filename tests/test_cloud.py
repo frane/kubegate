@@ -87,9 +87,39 @@ def test_structure_hides_content():
            "guests": {"someone@example.com": {"enabled": True}}, "counters": [1, 2, 3], "empty": []}
     shape = structure(doc)
     assert shape == {
-        "cig": {"ownerKube": {"address": "str[17]", "passkey": "str[5]"}},
+        "cig": {"ownerKube": {"address": "KUBEXX <17>", "passkey": "str[5]"}},
         "counters": ["int", "x3"], "empty": [],
         "guests": {"<key>": {"enabled": "bool"}},
         "info": {"name": "str[4]"},
     }
-    assert "Home" not in str(shape) and "example.com" not in str(shape)
+    assert "Home" not in str(shape) and "example.com" not in str(shape) and "0011223344" not in str(shape)
+
+
+def test_structure_keeps_hardware_descriptors_only():
+    doc = {"cig": {"ownerKube": {"address": "KUBEXX 0011223344", "fwVersion": "1.6.1", "name": "Home gate"},
+                   "central": {"model": "CT10224", "type": 7}},
+           "owner": {"type": "someone@example.com"}}
+    shape = structure(doc)
+    assert shape["cig"]["ownerKube"] == {"address": "KUBEXX <17>", "fwVersion": "1.6.1", "name": "str[9]"}
+    assert shape["cig"]["central"] == {"model": "CT10224", "type": 7}
+    assert shape["owner"] == {"type": "str[19]"}  # never an e-mail, whatever the key
+    assert "0011223344" not in str(shape)
+
+
+def test_account_report_has_counts_and_shapes_but_no_identity():
+    session = _Session(stored={"jane.doe@example.com": ["inst1"]})
+    report = asyncio.run(_cloud(session).account_report("Jane.Doe@Example.com"))
+    assert report["vendor"] == "easy"
+    by_query = {e["query"]: e for e in report["lookups"]}
+    hit = by_query["installations where clientOwner.email EQUAL j***@e***.com"]
+    assert hit["found"] == 1 and hit["structure"] == {"info": {"name": "str[5]"}}
+    assert any(q.startswith("shaccesses where uids ARRAY_CONTAINS <uid>") for q in by_query)
+    assert any(q.startswith("families where emails ARRAY_CONTAINS") for q in by_query)
+    text = str(report).lower()
+    assert "jane" not in text and "example.com" not in text and "inst1" not in text
+
+
+def test_account_report_records_refused_queries_instead_of_raising():
+    refused = (403, {"error": {"status": "PERMISSION_DENIED", "message": "Missing or insufficient permissions."}})
+    report = asyncio.run(_cloud(_Session(query_error=refused)).account_report("jane.doe@example.com"))
+    assert report["lookups"] and all(e["error"].startswith("PERMISSION_DENIED") for e in report["lookups"])

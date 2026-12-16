@@ -12,6 +12,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import re
 import time
 from dataclasses import dataclass, field
 
@@ -127,7 +128,12 @@ def _fields(doc: dict) -> dict:
 
 def _mask_email(email: str) -> str:
     name, _, domain = email.partition("@")
-    return f"{name[:1]}***@{domain}" if domain else "***"
+    host, _, tld = domain.rpartition(".")
+    return f"{name[:1]}***@{host[:1]}***.{tld}" if host else "***"
+
+
+# Keys whose (short, scalar) value describes the hardware rather than the owner.
+_DESCRIPTIVE_KEY = re.compile(r"(?i)(type|model|version|fw|hw|firmware|hardware|kind|flavou?r|protocol)$")
 
 
 def structure(value):
@@ -135,15 +141,24 @@ def structure(value):
 
     Safe to share when reporting a gate that is not recognised: strings become
     ``str[<length>]``, numbers and booleans their type name, and map keys that
-    look like an e-mail address or an id are replaced.
+    look like an e-mail address or an id are replaced. Two things are kept
+    because they identify the hardware, not the owner: short values of keys
+    such as ``model``/``type``/``version``, and the module family in a BLE
+    name (``KUBEXX`` of ``KUBEXX 0011223344``).
     """
     if isinstance(value, dict):
         out = {}
         for k, v in sorted(value.items(), key=lambda kv: str(kv[0])):
             key = str(k)
             if "@" in key or (len(key) >= 20 and key.isalnum()):
-                key = "<key>"
-            out[key] = structure(v)
+                out["<key>"] = structure(v)
+            elif (isinstance(v, (str, int, float)) and not isinstance(v, bool)
+                  and _DESCRIPTIVE_KEY.search(key) and len(str(v)) <= 24 and "@" not in str(v)):
+                out[key] = v
+            elif key == "address" and isinstance(v, str) and v.upper().startswith("KUBE"):
+                out[key] = f"{v.split()[0]} <{len(v)}>"
+            else:
+                out[key] = structure(v)
         return out
     if isinstance(value, (list, tuple)):
         return [structure(value[0]), f"x{len(value)}"] if value else []
@@ -183,10 +198,11 @@ class KubeCloud:
                                headers={"Authorization": f"Bearer {token}"}) as r:
             return await r.json()
 
-    async def _query(self, collection: str, field_path: str, value: str) -> list[dict]:
+    async def _query(self, collection: str, field_path: str, value: str,
+                     op: str = "EQUAL") -> list[dict]:
         token = await self.auth.valid_token()
         body = {"structuredQuery": {"from": [{"collectionId": collection}],
-                "where": {"fieldFilter": {"field": {"fieldPath": field_path}, "op": "EQUAL",
+                "where": {"fieldFilter": {"field": {"fieldPath": field_path}, "op": op,
                                           "value": {"stringValue": value}}}}}
         async with self._s.post(f"{self._db()}:runQuery", json=body,
                                 headers={"Authorization": f"Bearer {token}"}) as r:
@@ -257,6 +273,45 @@ class KubeCloud:
                 raw=f,
             ))
         return gates
+
+    async def account_report(self, email: str = "") -> dict:
+        """Where this account's gates are (or are not) registered.
+
+        For reporting an account the discovery does not handle: counts, document
+        shapes (see `structure`) and cloud error codes only. No e-mail address,
+        key, passkey or name is included.
+        """
+        uid = self.auth.creds.uid if self.auth.creds else ""
+        emails = await self.owner_emails(email)
+        report: dict = {"vendor": self.vendor.key, "emails_tried": [_mask_email(e) for e in emails]}
+        try:
+            raw = await self._get(f"users/{uid}")
+            report["user"] = (f"error: {raw['error'].get('status')}" if isinstance(raw.get("error"), dict)
+                              else structure(_fields(raw)))
+        except Exception as err:  # noqa: BLE001
+            report["user"] = f"error: {type(err).__name__}"
+        lookups = [(c, f, o, e) for e in emails for c, f, o in (
+            ("installations", "clientOwner.email", "EQUAL"),
+            ("installations", "proData.ownerEmail", "EQUAL"),
+            ("shaccesses", "emails", "ARRAY_CONTAINS"),
+            ("families", "emails", "ARRAY_CONTAINS"))]
+        if uid:
+            lookups.append(("shaccesses", "uids", "ARRAY_CONTAINS", uid))
+        report["lookups"] = []
+        for collection, field_path, op, value in lookups:
+            shown = _mask_email(value) if "@" in value else "<uid>"
+            entry: dict = {"query": f"{collection} where {field_path} {op} {shown}"}
+            try:
+                docs = await self._query(collection, field_path, value, op)
+                entry["found"] = len(docs)
+                if docs:
+                    entry["structure"] = structure(_fields(docs[0]))
+            except CloudError as err:
+                entry["error"] = str(err)
+            except Exception as err:  # noqa: BLE001
+                entry["error"] = type(err).__name__
+            report["lookups"].append(entry)
+        return report
 
     async def send_command(self, gate: KubeGate, action: str) -> dict:
         """Encrypt + sign a gate action and write it to the RTDB relay node."""
