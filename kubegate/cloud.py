@@ -10,6 +10,8 @@ then write it to the gate's RTDB relay node.
 from __future__ import annotations
 
 import base64
+import json
+import logging
 import time
 from dataclasses import dataclass, field
 
@@ -26,9 +28,15 @@ IDENTITY = "https://identitytoolkit.googleapis.com/v1"
 SECURETOKEN = "https://securetoken.googleapis.com/v1"
 FIRESTORE = "https://firestore.googleapis.com/v1"
 
+_LOGGER = logging.getLogger(__name__)
+
 
 class AuthError(Exception):
     pass
+
+
+class CloudError(Exception):
+    """The vendor cloud answered a request with an error (e.g. PERMISSION_DENIED)."""
 
 
 @dataclass
@@ -37,6 +45,7 @@ class Credentials:
     refresh_token: str
     uid: str
     expires_at: float = 0.0
+    email: str = ""          # account e-mail as the backend stores it
 
     @property
     def expired(self) -> bool:
@@ -57,7 +66,8 @@ class FirebaseAuth:
         if "idToken" not in data:
             raise AuthError(data.get("error", {}).get("message", "login failed"))
         self.creds = Credentials(data["idToken"], data["refreshToken"], data["localId"],
-                                 time.time() + int(data["expiresIn"]))
+                                 time.time() + int(data["expiresIn"]),
+                                 email=str(data.get("email", "")))
         return self.creds
 
     async def from_refresh_token(self, refresh_token: str) -> Credentials:
@@ -67,9 +77,27 @@ class FirebaseAuth:
             data = await r.json()
         if "id_token" not in data:
             raise AuthError(data.get("error", {}).get("message", "refresh failed"))
+        known = self.creds.email if self.creds else ""
         self.creds = Credentials(data["id_token"], data["refresh_token"], data["user_id"],
-                                 time.time() + int(data["expires_in"]))
+                                 time.time() + int(data["expires_in"]), email=known)
         return self.creds
+
+    async def account_email(self) -> str:
+        """The signed-in account's e-mail as the backend stores it ("" if unreadable)."""
+        if not self.creds:
+            raise AuthError("not authenticated")
+        if self.creds.email:
+            return self.creds.email
+        token = await self.valid_token()
+        url = f"{IDENTITY}/accounts:lookup?key={self.vendor.api_key}"
+        try:
+            async with self._s.post(url, json={"idToken": token}) as r:
+                data = await r.json()
+            users = data.get("users") if isinstance(data, dict) else None
+            self.creds.email = str(users[0].get("email", "")) if users else ""
+        except Exception:  # noqa: BLE001 - best effort; discovery falls back to the typed e-mail
+            _LOGGER.debug("could not read the account e-mail", exc_info=True)
+        return self.creds.email
 
     async def valid_token(self) -> str:
         if not self.creds:
@@ -95,6 +123,33 @@ def _decode(v: dict):
 
 def _fields(doc: dict) -> dict:
     return {k: _decode(v) for k, v in doc.get("fields", {}).items()}
+
+
+def _mask_email(email: str) -> str:
+    name, _, domain = email.partition("@")
+    return f"{name[:1]}***@{domain}" if domain else "***"
+
+
+def structure(value):
+    """Shape of a cloud document without its content: keys and value types only.
+
+    Safe to share when reporting a gate that is not recognised: strings become
+    ``str[<length>]``, numbers and booleans their type name, and map keys that
+    look like an e-mail address or an id are replaced.
+    """
+    if isinstance(value, dict):
+        out = {}
+        for k, v in sorted(value.items(), key=lambda kv: str(kv[0])):
+            key = str(k)
+            if "@" in key or (len(key) >= 20 and key.isalnum()):
+                key = "<key>"
+            out[key] = structure(v)
+        return out
+    if isinstance(value, (list, tuple)):
+        return [structure(value[0]), f"x{len(value)}"] if value else []
+    if isinstance(value, str):
+        return f"str[{len(value)}]"
+    return type(value).__name__
 
 
 @dataclass
@@ -135,26 +190,55 @@ class KubeCloud:
                                           "value": {"stringValue": value}}}}}
         async with self._s.post(f"{self._db()}:runQuery", json=body,
                                 headers={"Authorization": f"Bearer {token}"}) as r:
-            return [row["document"] for row in await r.json() if "document" in row]
+            status, rows = r.status, await r.json()
+        # A refused query must not look like "no results": Firestore reports it
+        # as {"error": ...} (or as a row holding one), not as an empty list.
+        for row in ([rows] if isinstance(rows, dict) else rows or []):
+            if isinstance(row, dict) and "error" in row:
+                err = row["error"] if isinstance(row["error"], dict) else {}
+                raise CloudError(f"{err.get('status') or status}: "
+                                 f"{err.get('message') or 'query failed'}")
+        if isinstance(rows, dict) or status >= 400:
+            raise CloudError(f"{status}: query failed")
+        return [row["document"] for row in rows or [] if "document" in row]
 
     async def rsa_keys(self) -> tuple[str, str]:
         uid = self.auth.creds.uid  # type: ignore[union-attr]
         keys = _fields(await self._get(f"users/{uid}")).get("keys", {})
         return keys.get("keyP", ""), keys.get("keyQ", "")
 
-    async def discover(self, email: str) -> list[KubeGate]:
+    async def owner_emails(self, email: str = "") -> list[str]:
+        """E-mail spellings to look installations up by.
+
+        The lookup is an exact, case-sensitive match on what the vendor app
+        stored, so try the address as typed, as the account knows it, and both
+        in lower case.
+        """
+        out: list[str] = []
+        for e in (email, await self.auth.account_email()):
+            for v in ((e or "").strip(), (e or "").strip().lower()):
+                if v and v not in out:
+                    out.append(v)
+        return out
+
+    async def discover(self, email: str = "") -> list[KubeGate]:
         key_p, key_q = await self.rsa_keys()
-        docs = []
-        for fp in ("clientOwner.email", "proData.ownerEmail"):
-            docs += await self._query("installations", fp, email)
+        docs: list[tuple[dict, str]] = []
+        for owner in await self.owner_emails(email):
+            for fp in ("clientOwner.email", "proData.ownerEmail"):
+                found = await self._query("installations", fp, owner)
+                _LOGGER.debug("discover %s: %s == %s -> %d installation(s)",
+                              self.vendor.key, fp, _mask_email(owner), len(found))
+                docs += [(doc, owner) for doc in found]
         gates: list[KubeGate] = []
         seen: set[str] = set()
-        for doc in docs:
+        for doc, owner in docs:
             iid = doc["name"].rsplit("/", 1)[-1]
             if iid in seen:
                 continue
             seen.add(iid)
             f = _fields(doc)
+            _LOGGER.debug("installation structure: %s", json.dumps(structure(f)))
             info = f.get("info", {})
             cig = f.get("cig", {})
             ok = cig.get("ownerKube", {}) if isinstance(cig, dict) else {}
@@ -163,7 +247,7 @@ class KubeCloud:
             wifi = ok.get("wifi", {}) if isinstance(ok, dict) else {}
             gates.append(KubeGate(
                 vendor_key=self.vendor.key, installation_id=iid,
-                name=info.get("name") or iid, owner_email=email,
+                name=info.get("name") or iid, owner_email=owner,
                 serial=str(cparams.get("FFFC", "")),
                 mac=str(ok.get("address", "")).split()[-1] if ok.get("address") else "",
                 passkey=decode_passkey(str(ok.get("passkey", "")), str(ok.get("address", ""))),
