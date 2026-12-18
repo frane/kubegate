@@ -50,9 +50,9 @@ def xor(data: bytes, pad: bytes) -> bytes:
 
 
 def decode_passkey(raw: str, ble_name: str) -> str:
-    """Decode the BLE passkey as stored in the vendor cloud.
+    """Decode the BLE passkey as stored by the vendor app.
 
-    The cloud stores it as colon-separated byte values ("114:117:...") that are
+    The app stores it as colon-separated byte values ("114:117:...") that are
     the real 16-character passkey XOR-masked with the last 16 characters of the
     module's BLE name (e.g. "KUBEAUW 85AC294F0A"). A value that is already
     plain is returned unchanged; anything that does not decode to printable
@@ -93,3 +93,39 @@ class SessionKeys:
 
     def decrypt(self, data: bytes) -> bytes:
         return xor(data, self.enckey2)
+
+
+# ---- Enrollment / provisioning (fresh or factory-reset = UNSET module) ----
+# Verified against the native app (R0/f.java::f0, R0/a.java):
+#   enckey0 = AES-ECB(masterkey, serial)
+#   f1170007 (masterkey): written PLAIN on an UNSET module
+#   f1170004 (passkey):   written as XOR(passkey, enckey0) on an UNSET module
+#   control then uses enckey1 = AES-ECB(passkey, serial) as usual.
+
+def enckey0(masterkey: bytes | str, serial: bytes | str) -> bytes:
+    """Master-derived key the module uses to unwrap the passkey write."""
+    return encrypt_data(masterkey, serial)
+
+
+def provision_payloads(masterkey: str, passkey: str, serial: str | bytes) -> tuple[bytes, bytes]:
+    """Return (master_write, passkey_write) for an UNSET module.
+
+    master_write  -> CHAR_MASTERKEY (f1170007), written plain.
+    passkey_write -> CHAR_PASSKEY   (f1170004), XOR of the passkey with enckey0.
+    """
+    mk = _to16(masterkey)
+    pk = _to16(passkey)
+    ek0 = enckey0(masterkey, serial)
+    return mk, xor(pk, ek0)
+
+
+def generate_key(seed: int | None = None) -> str:
+    """Generate a 16-character key (usable as a master key or passkey).
+
+    16 ASCII chars = a 16-byte AES-128 key. The module stores it verbatim; no
+    particular format is required for the handshake, so we use a URL-safe set.
+    """
+    import secrets
+    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no ambiguous 0/O/1/I/L
+    rng = secrets.SystemRandom(seed) if seed is not None else secrets.SystemRandom()
+    return "".join(rng.choice(alphabet) for _ in range(16))

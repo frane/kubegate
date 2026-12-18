@@ -1,7 +1,6 @@
 """kubegate — control Key Automation KUBE gate modules (AVO, Easy, Key Automation, Levada).
 
-Local BLE control is fully supported. Cloud (remote) control and account-based
-discovery are provided by the `cloud` module.
+Local BLE only — no cloud, no account.
 """
 from __future__ import annotations
 
@@ -17,4 +16,4 @@ __all__ = [
     "VENDORS", "DEFAULT_VENDOR", "Vendor", "get_vendor",
 ]
 
-__version__ = "0.1.8"
+__version__ = "0.2.0"

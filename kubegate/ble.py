@@ -11,7 +11,7 @@ from bleak.exc import BleakError
 from bleak_retry_connector import BleakClientWithServiceCache, establish_connection
 
 from . import const
-from .crypto import SessionKeys
+from .crypto import SessionKeys, provision_payloads, generate_key
 from .protocol import action_frame, cpar_frame, info_frame, init_frame, iter_frames
 
 _LOGGER = logging.getLogger(__name__)
@@ -90,6 +90,120 @@ async def probe(target: BLEDevice | str, timeout: float = 20.0) -> dict:
         report["security_state"] = sec.hex() if isinstance(sec, bytes) else _shape(sec)
     except Exception as err:  # noqa: BLE001
         report["error"] = f"{type(err).__name__}: {err}"[:200]
+    finally:
+        if client is not None:
+            try:
+                await client.disconnect()
+            except Exception:  # noqa: BLE001
+                pass
+    return report
+
+
+async def provision(target: BLEDevice | str, secret_code: str, *,
+                    passkey: str | None = None, timeout: float = 20.0,
+                    verify: bool = True) -> dict:
+    """Pair/enroll a KUBE module over pure BLE using the printed secret code.
+
+    Requires physical possession of the module's secret-code card (the 16-char
+    code printed on it). Enrolls cleanly on a fresh / factory-reset (UNSET)
+    module; on an already-provisioned (SET) module this acts as a take-over. The
+    enrollment state is read and logged for tracing either way.
+
+    The secret code on the card IS the master key (verified: the app writes it
+    verbatim to f1170007). Sequence, matching the vendor app:
+      master key = secret_code            -> f1170007 (plain)
+      enckey0    = AES-ECB(secret_code, serial)
+      passkey    = XOR(new_passkey, enckey0) -> f1170004
+      control then uses enckey1 = AES-ECB(passkey, serial).
+
+    No cloud, no account, no physical reset. Works on any brand. This is a
+    TAKE-OVER: like the official app, reusing the secret code removes the prior
+    user pairing and shared accesses (radio transmitters are unaffected — they
+    live in the control unit, not the KUBE module). HA generates the passkey.
+
+    Returns {ok, passkey, serial, verified, error?, log}. `log` is a redacted,
+    step-by-step trace (no secret code, no passkey, no key bytes) emitted to the
+    logger too — meant to be copied from the Home Assistant log and sent in for
+    support. Keep the returned passkey — it is what the integration uses for all
+    later control.
+    """
+    passkey = passkey or generate_key()
+    masterkey = secret_code
+    report: dict = {"ok": False, "passkey": passkey, "log": []}
+
+    def step(msg: str) -> None:
+        report["log"].append(msg)
+        _LOGGER.info("KUBE provision: %s", msg)
+
+    client = None
+    step(f"start (secret code = {len(secret_code)} chars, fresh passkey generated)")
+    try:
+        dev = target if isinstance(target, BLEDevice) else \
+            await BleakScanner.find_device_by_address(str(target), timeout=15.0)
+        if dev is None:
+            report["error"] = "device not found (out of Bluetooth range, or wrong MAC)"
+            _LOGGER.warning("KUBE provision: %s", report["error"])
+            return report
+        name = getattr(dev, "name", None) or getattr(dev, "address", None) or str(dev)
+        step(f"connecting to {name}")
+        client = await asyncio.wait_for(
+            establish_connection(BleakClientWithServiceCache, dev, name, max_attempts=2), timeout)
+        step("connected; reading serial (f1170003)")
+        raw_serial = bytes(await client.read_gatt_char(const.CHAR_SERIAL))
+        serial = raw_serial.decode("ascii", "ignore")
+        report["serial"] = serial
+        if len(raw_serial) != 16:
+            report["error"] = (f"unexpected serial length ({len(raw_serial)} bytes, expected 16) "
+                               "— aborting before writing anything")
+            _LOGGER.warning("KUBE provision: %s", report["error"])
+            return report
+        step(f"serial = {serial}")
+
+        # Trace the enrollment state (for diagnosing a failed provision). Reading
+        # f1170007/f1170004 returns a status byte: 0 = UNSET, non-zero = SET.
+        # Logged only — provision proceeds in every case.
+        try:
+            m = bytes(await client.read_gatt_char(const.CHAR_MASTERKEY))
+            pk = bytes(await client.read_gatt_char(const.CHAR_PASSKEY))
+            report["masterset"] = bool(m and m[0] != 0)
+            report["passkeyset"] = bool(pk and pk[0] != 0)
+            step(f"state: masterset={'SET' if report['masterset'] else 'UNSET'} [{m.hex() if m else '-'}], "
+                 f"passkeyset={'SET' if report['passkeyset'] else 'UNSET'} [{pk.hex() if pk else '-'}]")
+            if report["masterset"] or report["passkeyset"]:
+                step("note: module reports SET (already provisioned) — this is a take-over; "
+                     "a plain master write enrolls cleanly only on an UNSET module")
+        except Exception as serr:  # noqa: BLE001
+            step(f"could not read enrollment state ({type(serr).__name__})")
+
+        master_write, passkey_write = provision_payloads(masterkey, passkey, serial)
+        # master key first (establishes enckey0 on the module), then the passkey.
+        step(f"writing master key -> f1170007 ({len(master_write)} bytes, with response)")
+        await client.write_gatt_char(const.CHAR_MASTERKEY, master_write, response=True)
+        step(f"writing new passkey -> f1170004 ({len(passkey_write)} bytes, no response)")
+        await client.write_gatt_char(const.CHAR_PASSKEY, passkey_write, response=False)
+        report["written"] = True
+
+        if verify:
+            nonce = bytes(await client.read_gatt_char(const.CHAR_NONCE))
+            step(f"verifying: nonce={nonce.hex()} ({len(nonce)} bytes), writing auth token (f1170005)")
+            keys = SessionKeys(passkey, serial, nonce)
+            await client.write_gatt_char(const.CHAR_TOKEN, keys.token, response=False)
+            try:
+                sec = bytes(await client.read_gatt_char(const.CHAR_SEC))
+                report["verified"] = bool(sec and sec[0] == 1)
+                step(f"security status byte = {sec.hex() if sec else '(empty)'} "
+                     f"-> verified = {report['verified']}")
+            except Exception as verr:  # noqa: BLE001
+                report["verified"] = None
+                step(f"could not read security status ({type(verr).__name__}) — verification inconclusive")
+            report["ok"] = report.get("verified") is True
+        else:
+            report["ok"] = True
+        step(f"finished: ok={report['ok']} verified={report.get('verified')}")
+    except Exception as err:  # noqa: BLE001
+        report["error"] = f"{type(err).__name__}: {err}"[:200]
+        last = report["log"][-1] if report["log"] else "start"
+        _LOGGER.error("KUBE provision: FAILED after step '%s': %s", last, report["error"])
     finally:
         if client is not None:
             try:

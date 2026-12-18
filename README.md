@@ -1,7 +1,7 @@
 # kubegate — control your KUBE gate from Python / Home Assistant
 
-Local **BLE** and (soon) cloud control for gate automations built on the
-**Key Automation KUBE** WiFi/BLE module — sold under several brands:
+Local **Bluetooth** control for gate automations built on the **Key Automation
+KUBE** module — sold under several brands:
 
 > **AVO · Easy · Key Automation · Levada**
 
@@ -12,9 +12,10 @@ This repo hosts the reusable protocol library (`kubegate`). The Home Assistant
 integration lives in [`ha-kube`](../ha-kube) and builds on it.
 
 ## Status
-- ✅ **Local BLE**: handshake, encrypted commands (open / close / pedestrian / light), live status — reverse-engineered and verified against real devices.
-- ✅ **Cloud (remote)**: encrypt to the gate's public key + sign with your key, written to the RTDB relay — verified on real hardware.
-- ✅ **Account discovery**: log in with your brand account to auto-import gates, passkeys and keys.
+- ✅ **Local BLE**: handshake, encrypted commands (open / close / pedestrian / light) and live status — reverse-engineered and verified against real devices.
+- ✅ **Local provisioning**: pair a module straight from the secret code on its card (`provision()`), no cloud or account.
+
+No cloud. Control and status are entirely over Bluetooth.
 
 ## Install
 ```bash
@@ -49,7 +50,9 @@ frames: @LLLL<body># , body = name or name={json}; whole frame XOR enckey2
 action: cact={"cmd":"C30B","val":N}  (N: 8 open · 4 close · 128 pedestrian · 256 light)
 ```
 
-The `passkey` is a 16-digit, zero-padded number from your account/installation.
+The `passkey` is a 16-digit, zero-padded number for your gate's installation. Set
+it up with the card's secret code (`provision()`), or bring your existing passkey —
+see [`ha-kube`](../ha-kube) for how to obtain it.
 
 ## License
 Apache-2.0. Not affiliated with Key Automation or any brand listed above.

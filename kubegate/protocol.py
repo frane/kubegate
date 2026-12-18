@@ -4,8 +4,7 @@ Frame wire format (before XOR):  @LLLL<body>#
   LLLL = uppercase hex length of <body> (4 chars)
   body = <name> or <name>={json}
 
-The same frames are used over BLE (XOR-encrypted) and over the cloud relay
-(RSA-encrypted), so this module is transport-agnostic.
+The frames are sent over BLE (XOR-encrypted after the KUBE handshake).
 """
 from __future__ import annotations
 
