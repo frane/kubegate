@@ -217,7 +217,7 @@ async def provision(target: BLEDevice | str, secret_code: str, *,
             nonce = bytes(await client.read_gatt_char(const.CHAR_NONCE))
             step(f"verifying: nonce={nonce.hex()} ({len(nonce)} bytes), writing auth token (f1170005)")
             keys = SessionKeys(passkey, serial, nonce)
-            await client.write_gatt_char(const.CHAR_TOKEN, keys.token, response=False)
+            await client.write_gatt_char(const.CHAR_TOKEN, keys.token, response=True)
             try:
                 sec = bytes(await client.read_gatt_char(const.CHAR_SEC))
                 report["verified"] = bool(sec and sec[0] == 1)
@@ -326,7 +326,9 @@ class KubeBleDevice:
         self._keys = SessionKeys(self.passkey, serial, nonce)
         if len(self._keys.token) != 16:
             raise KubeProtocolError("derived auth token is not 16 bytes; not writing it")
-        await cli.write_gatt_char(const.CHAR_TOKEN, self._keys.token, response=False)
+        # ACKed write: on a weak/lossy link a write-without-response can be
+        # silently dropped, so the module never gets the token and auth "fails".
+        await cli.write_gatt_char(const.CHAR_TOKEN, self._keys.token, response=True)
         await asyncio.sleep(0.5)
         try:
             sec = bytes(await cli.read_gatt_char(const.CHAR_SEC))
