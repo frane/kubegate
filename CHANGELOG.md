@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.2
+
+More robust Bluetooth handshake on weak links.
+
+- The auth token is now sent as an acknowledged write (write-with-response), so a dropped packet on a marginal link no longer leaves the module without the token and fails authentication with a misleading "wrong passkey".
+
+
 ## 0.2.1
 
 Take-over of an already-paired (SET) module now works too, not just fresh/unset ones.
