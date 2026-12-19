@@ -250,6 +250,7 @@ async def provision(target: BLEDevice | str, secret_code: str, *,
                 pass
             client = None
             await asyncio.sleep(1.0)
+            step("verify: subscribing to status notify (f1110021), then authenticating")
             verifier = KubeBleDevice(dev, passkey)
             try:
                 await verifier.connect()
@@ -262,6 +263,13 @@ async def provision(target: BLEDevice | str, secret_code: str, *,
                 report["verified"] = None
                 step(f"verify handshake inconclusive ({type(verr).__name__})")
             finally:
+                frames = getattr(verifier, "_raw_notifications", [])
+                if frames:
+                    report["verify_notifications"] = [f.hex() for f in frames]
+                    step(f"module pushed {len(frames)} status notification frame(s) during verify: "
+                         + ", ".join(f.hex() for f in frames[:4]))
+                else:
+                    step("module pushed no status notifications during verify")
                 try:
                     await verifier.disconnect()
                 except Exception:  # noqa: BLE001
@@ -296,6 +304,7 @@ class KubeBleDevice:
         self._client: BleakClientWithServiceCache | None = None
         self._keys: SessionKeys | None = None
         self._rx = bytearray()
+        self._raw_notifications: list[bytes] = []  # raw frames, for diagnostics
         self._status: dict[str, dict] = {}
         self._listeners: list[Callable[[str, dict], None]] = []
         self.auth_ok: bool | None = None
@@ -386,15 +395,17 @@ class KubeBleDevice:
             raise BleakError("not connected")
         enc = self._keys.encrypt(frame)
         for i in range(0, len(enc), _CHUNK):
-            # ACKed write: on a weak adapter a no-response command chunk can be
-            # dropped, so the gate silently misses the command.
+            # Write-without-response, matching the vendor app (which fire-and-
+            # forgets command chunks, then waits). Write-with-response drops the
+            # link on some BLE proxies (e.g. ESPHome), so these are never ACKed.
             await self._client.write_gatt_char(
-                const.CHAR_COMMAND, enc[i:i + _CHUNK], response=True
+                const.CHAR_COMMAND, enc[i:i + _CHUNK], response=False
             )
             if i + _CHUNK < len(enc):
                 await asyncio.sleep(0.04)
 
     def _on_notify(self, _handle, data: bytearray) -> None:
+        self._raw_notifications.append(bytes(data))
         if not self._keys:
             return
         self._rx.extend(self._keys.decrypt(bytes(data)))

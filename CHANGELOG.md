@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.7
+
+- Command writes are write-without-response again, matching the vendor app. Write-with-response (added in 0.2.3) dropped the link on some BLE proxies (e.g. ESPHome), breaking control on setups that worked before. Regression fixed.
+- The provisioning verify now logs the status-notify subscription and captures any raw status-notification frames the module pushes during the handshake, so a failed setup report shows what the module actually responded.
+
+
 ## 0.2.6
 
 Provisioning log now identifies the module variant.
