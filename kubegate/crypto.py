@@ -129,3 +129,22 @@ def generate_key(seed: int | None = None) -> str:
     alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no ambiguous 0/O/1/I/L
     rng = secrets.SystemRandom(seed) if seed is not None else secrets.SystemRandom()
     return "".join(rng.choice(alphabet) for _ in range(16))
+
+
+def master_write(masterkey: str, serial: str | bytes, *, masterset: bool) -> bytes:
+    """Bytes to write to f1170007 (CHAR_MASTERKEY).
+
+    Matches the vendor app (R0/f.java::f0): on an UNSET module the master key is
+    written PLAIN; on an already-provisioned (SET) module it is written as
+    XOR(masterkey, enckey0) — the master-authorised take-over form that proves
+    possession of the master key (the printed secret code).
+    """
+    mk = _to16(masterkey)
+    if not masterset:
+        return mk
+    return xor(mk, enckey0(masterkey, serial))
+
+
+def passkey_write(passkey: str, masterkey: str, serial: str | bytes) -> bytes:
+    """Bytes to write to f1170004 (CHAR_PASSKEY): XOR(passkey, enckey0)."""
+    return xor(_to16(passkey), enckey0(masterkey, serial))

@@ -11,7 +11,7 @@ from bleak.exc import BleakError
 from bleak_retry_connector import BleakClientWithServiceCache, establish_connection
 
 from . import const
-from .crypto import SessionKeys, provision_payloads, generate_key
+from .crypto import SessionKeys, generate_key, master_write, passkey_write
 from .protocol import action_frame, cpar_frame, info_frame, init_frame, iter_frames
 
 _LOGGER = logging.getLogger(__name__)
@@ -111,7 +111,7 @@ async def provision(target: BLEDevice | str, secret_code: str, *,
 
     The secret code on the card IS the master key (verified: the app writes it
     verbatim to f1170007). Sequence, matching the vendor app:
-      master key = secret_code            -> f1170007 (plain)
+      master key = secret_code            -> f1170007 (plain on UNSET, XOR enckey0 on a SET take-over)
       enckey0    = AES-ECB(secret_code, serial)
       passkey    = XOR(new_passkey, enckey0) -> f1170004
       control then uses enckey1 = AES-ECB(passkey, serial).
@@ -175,12 +175,42 @@ async def provision(target: BLEDevice | str, secret_code: str, *,
         except Exception as serr:  # noqa: BLE001
             step(f"could not read enrollment state ({type(serr).__name__})")
 
-        master_write, passkey_write = provision_payloads(masterkey, passkey, serial)
-        # master key first (establishes enckey0 on the module), then the passkey.
-        step(f"writing master key -> f1170007 ({len(master_write)} bytes, with response)")
-        await client.write_gatt_char(const.CHAR_MASTERKEY, master_write, response=True)
-        step(f"writing new passkey -> f1170004 ({len(passkey_write)} bytes, no response)")
-        await client.write_gatt_char(const.CHAR_PASSKEY, passkey_write, response=False)
+        # Master key first. On an UNSET module it is written plain; on a SET
+        # module (take-over) it is written XOR(masterkey, enckey0) -- the
+        # master-authorised form (vendor app R0/f.java::f0). Writing a plain
+        # master to a SET module is wrong and disturbs the pairing.
+        masterset = bool(report.get("masterset"))
+        mwrite = master_write(masterkey, serial, masterset=masterset)
+        step(f"writing master key -> f1170007 ({len(mwrite)} bytes, "
+             f"{'XOR enckey0 (take-over)' if masterset else 'plain'}, with response)")
+        await client.write_gatt_char(const.CHAR_MASTERKEY, mwrite, response=True)
+
+        # The vendor app sets a new passkey only when the module reports
+        # passkeyset=UNSET; on SET it returns error_masterkey. A master-authorised
+        # write should drop a SET module back to UNSET, so re-read before writing
+        # rather than blindly writing a passkey the module will reject.
+        try:
+            pk2 = bytes(await client.read_gatt_char(const.CHAR_PASSKEY))
+            passkeyset_now = bool(pk2 and pk2[0] != 0)
+            step(f"re-reading passkey state after master write: "
+                 f"{'SET' if passkeyset_now else 'UNSET'} [{pk2.hex() if pk2 else '-'}]")
+        except Exception as rerr:  # noqa: BLE001
+            passkeyset_now = False
+            step(f"could not re-read passkey state ({type(rerr).__name__}); proceeding")
+
+        if passkeyset_now:
+            # Mirrors the app's error_masterkey: the module did not accept the
+            # master write as a re-enroll. Do not write a passkey it will reject.
+            report["error"] = ("module still reports passkey SET after the master write "
+                               "(error_masterkey) -- the secret code is likely wrong for this "
+                               "module, or the board needs a factory reset. No passkey written.")
+            step(report["error"])
+            report["ok"] = False
+            return report
+
+        pwrite = passkey_write(passkey, masterkey, serial)
+        step(f"writing new passkey -> f1170004 ({len(pwrite)} bytes, no response)")
+        await client.write_gatt_char(const.CHAR_PASSKEY, pwrite, response=False)
         report["written"] = True
 
         if verify:
