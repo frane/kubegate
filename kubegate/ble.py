@@ -159,6 +159,26 @@ async def provision(target: BLEDevice | str, secret_code: str, *,
             return report
         step(f"serial = {serial}")
 
+        # Identify the exact module variant in the log (read-only; not secret).
+        # Different KUBE models (KUBEU/KUBEW/...) can differ in firmware, so a
+        # failed setup report should say which one it is.
+        def _txt(b: bytes) -> str:
+            try:
+                return b.decode("ascii", "ignore").strip("\x00").strip()
+            except Exception:  # noqa: BLE001
+                return b.hex()
+        info = {}
+        for key, char in (("model", const.CHAR_MODEL), ("model_number", const.CHAR_DI_MODEL),
+                          ("firmware", const.CHAR_DI_FIRMWARE), ("hardware", const.CHAR_DI_HARDWARE),
+                          ("manufacturer", const.CHAR_DI_MANUFACTURER)):
+            try:
+                info[key] = _txt(bytes(await client.read_gatt_char(char)))
+            except Exception:  # noqa: BLE001
+                pass
+        report["device_info"] = info
+        if info:
+            step("device info: " + ", ".join(f"{k}={v}" for k, v in info.items() if v))
+
         # Trace the enrollment state (for diagnosing a failed provision). Reading
         # f1170007/f1170004 returns a status byte: 0 = UNSET, non-zero = SET.
         # Logged only — provision proceeds in every case.

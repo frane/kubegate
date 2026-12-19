@@ -12,6 +12,13 @@ def _c(short: str) -> str:
 CHAR_STATUS = _c("f1110021")   # read + notify: encrypted status frames
 CHAR_COMMAND = _c("f1110022")  # write-without-response: encrypted command frames
 CHAR_MODEL = _c("f1110023")    # read: model string, e.g. "KUBEWF"
+
+# Standard GATT Device Information service (read-only, not secret) -- logged
+# during provisioning so a failed setup report identifies the exact variant.
+CHAR_DI_MODEL = "00002a24-0000-1000-8000-00805f9b34fb"      # model number string
+CHAR_DI_FIRMWARE = "00002a26-0000-1000-8000-00805f9b34fb"   # firmware revision
+CHAR_DI_HARDWARE = "00002a27-0000-1000-8000-00805f9b34fb"   # hardware revision
+CHAR_DI_MANUFACTURER = "00002a29-0000-1000-8000-00805f9b34fb"
 CHAR_NONCE = _c("f1170002")    # read: per-connection 16-byte nonce
 CHAR_SERIAL = _c("f1170003")   # read: serial/mac ascii, e.g. "0000AABBCCDDEEFF"
 CHAR_TOKEN = _c("f1170005")    # write: auth token (handshake)

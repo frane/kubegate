@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.6
+
+Provisioning log now identifies the module variant.
+
+- The setup report reads and logs the model (f1110023) plus the standard Device Information characteristics (model number, firmware, hardware revision, manufacturer). This makes a failed setup report say exactly which KUBE variant/firmware it is, read-only and with no secrets.
+
+
 ## 0.2.5
 
 Provisioning verifies with the full control handshake.
