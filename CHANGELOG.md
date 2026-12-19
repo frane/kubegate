@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.8
+
+Provisioning verify now mirrors the vendor app's enrollment exactly.
+
+- The app enrolls with H0 (master + passkey writes) then K0 (the full handshake) on ONE connection, no reconnect. Our verify now does the same: after writing the passkey it subscribes to the status notify and authenticates on the SAME connection, instead of reconnecting first (the reconnect was a wrong guess; it is not what the app does).
+- Logs the passkey state immediately after the passkey write (did the key commit?), to pin down stubborn modules.
+
+
 ## 0.2.7
 
 - Command writes are write-without-response again, matching the vendor app. Write-with-response (added in 0.2.3) dropped the link on some BLE proxies (e.g. ESPHome), breaking control on setups that worked before. Regression fixed.

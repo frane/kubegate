@@ -235,45 +235,48 @@ async def provision(target: BLEDevice | str, secret_code: str, *,
         await client.write_gatt_char(const.CHAR_PASSKEY, pwrite, response=True)
         report["written"] = True
 
+        # Data point: did the new passkey actually commit on this module?
+        try:
+            pk3 = bytes(await client.read_gatt_char(const.CHAR_PASSKEY))
+            step("re-reading passkey state after passkey write: "
+                 f"{'SET' if (pk3 and pk3[0] != 0) else 'UNSET'} [{pk3.hex() if pk3 else '-'}]")
+        except Exception as prr:  # noqa: BLE001
+            step(f"could not re-read passkey state after write ({type(prr).__name__})")
+
         if verify:
-            # Verify with the REAL control handshake on a fresh connection, not a
-            # stripped inline one. The control handshake subscribes to the status
-            # notify (f1110021) BEFORE writing the auth token, matching the vendor
-            # app; some firmware requires that, so a stripped verify can read
-            # SEC=0 even though the key was stored. Reusing KubeBleDevice means the
-            # check exercises exactly the path control uses -- a pass here means
-            # control will work.
-            step("reconnecting for verify (full control handshake)")
+            # Verify on the SAME connection as the writes, with the full handshake
+            # (subscribe status notify f1110021, then read nonce, write token, read
+            # SEC). This mirrors the vendor app's enrollment exactly: a1 runs
+            # H0 (the master+passkey writes) then K0 (the handshake) on one
+            # connection, no reconnect. Earlier builds only did same-connection +
+            # stripped handshake, or reconnect + full handshake -- never the
+            # combination the app actually uses.
+            frames: list[bytes] = []
             try:
-                await client.disconnect()
-            except Exception:  # noqa: BLE001
-                pass
-            client = None
-            await asyncio.sleep(1.0)
-            step("verify: subscribing to status notify (f1110021), then authenticating")
-            verifier = KubeBleDevice(dev, passkey)
+                await client.start_notify(
+                    const.CHAR_STATUS, lambda _h, data: frames.append(bytes(data)))
+                step("verify: subscribed to status notify (f1110021)")
+            except Exception as nerr:  # noqa: BLE001
+                step(f"verify: could not subscribe status notify ({type(nerr).__name__})")
             try:
-                await verifier.connect()
-                report["verified"] = True
-                step("auth handshake authenticated (SEC=1) -> verified = True")
-            except KubeAuthError:
-                report["verified"] = False
-                step("gate rejected the auth handshake (SEC=0) -> verified = False")
+                nonce = bytes(await client.read_gatt_char(const.CHAR_NONCE))
+                step(f"verify: nonce={nonce.hex()}, writing auth token (f1170005)")
+                keys = SessionKeys(passkey, serial, nonce)
+                await client.write_gatt_char(const.CHAR_TOKEN, keys.token, response=True)
+                await asyncio.sleep(0.5)
+                sec = bytes(await client.read_gatt_char(const.CHAR_SEC))
+                report["verified"] = bool(sec and sec[0] == 1)
+                step(f"security status byte = {sec.hex() if sec else '(empty)'} "
+                     f"-> verified = {report['verified']}")
             except Exception as verr:  # noqa: BLE001
                 report["verified"] = None
-                step(f"verify handshake inconclusive ({type(verr).__name__})")
-            finally:
-                frames = getattr(verifier, "_raw_notifications", [])
-                if frames:
-                    report["verify_notifications"] = [f.hex() for f in frames]
-                    step(f"module pushed {len(frames)} status notification frame(s) during verify: "
-                         + ", ".join(f.hex() for f in frames[:4]))
-                else:
-                    step("module pushed no status notifications during verify")
-                try:
-                    await verifier.disconnect()
-                except Exception:  # noqa: BLE001
-                    pass
+                step(f"verify handshake inconclusive ({type(verr).__name__}: {verr})"[:160])
+            if frames:
+                report["verify_notifications"] = [f.hex() for f in frames]
+                step(f"module pushed {len(frames)} status notification frame(s) during verify: "
+                     + ", ".join(f.hex() for f in frames[:4]))
+            else:
+                step("module pushed no status notifications during verify")
             report["ok"] = report.get("verified") is True
         else:
             report["ok"] = True
