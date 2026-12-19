@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.9
+
+- Passkeys now use the vendor app's exact format: a 5-digit decimal number left-padded with zeros to 16 (e.g. "0000000000048213"), not a 16-char alphanumeric string. The module stores the passkey as a number; a non-numeric key is tolerated by some firmware but mangled by others (stored but fails the handshake), which is likely why setup verified on newer modules but not older ones.
+- Validate the card's secret code by its checksum before writing anything (mirrors the vendor app's R0.a.e: first+last chars are a two's-complement checksum of the 14 middle bytes). A mistyped or invalid code is now rejected up front instead of writing a wrong key to the module. The setup log records code_valid, so a failed setup report shows whether the entered code was even valid.
+
+
 ## 0.2.8
 
 Provisioning verify now mirrors the vendor app's enrollment exactly.

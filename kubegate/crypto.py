@@ -120,15 +120,18 @@ def provision_payloads(masterkey: str, passkey: str, serial: str | bytes) -> tup
 
 
 def generate_key(seed: int | None = None) -> str:
-    """Generate a 16-character key (usable as a master key or passkey).
+    """Generate a passkey in the vendor app's exact format.
 
-    16 ASCII chars = a 16-byte AES-128 key. The module stores it verbatim; no
-    particular format is required for the handshake, so we use a URL-safe set.
+    The official app does NOT use a 16-char alphanumeric passkey: it takes a
+    5-digit decimal number and left-pads it with zeros to 16 chars, e.g.
+    "0000000000048213" (vendor app H0: BigInteger(...).toString(10).substring(0,5)
+    then String.format("%16s", ...).replace(" ", "0")). Some firmware tolerates
+    other formats, but we match the app so every module accepts it.
     """
     import secrets
-    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no ambiguous 0/O/1/I/L
     rng = secrets.SystemRandom(seed) if seed is not None else secrets.SystemRandom()
-    return "".join(rng.choice(alphabet) for _ in range(16))
+    n = rng.randrange(10000, 100000)  # 5 significant decimal digits, like the app
+    return f"{n:016d}"
 
 
 def master_write(masterkey: str, serial: str | bytes, *, masterset: bool) -> bytes:
@@ -148,3 +151,22 @@ def master_write(masterkey: str, serial: str | bytes, *, masterset: bool) -> byt
 def passkey_write(passkey: str, masterkey: str, serial: str | bytes) -> bytes:
     """Bytes to write to f1170004 (CHAR_PASSKEY): XOR(passkey, enckey0)."""
     return xor(_to16(passkey), enckey0(masterkey, serial))
+
+
+def valid_secret_code(code: str) -> bool:
+    """Validate a 16-char KUBE card secret code by its checksum.
+
+    Mirrors the vendor app (R0.a.e): the first and last characters are a two-hex-
+    digit checksum (two's complement) of the sum of the 14 middle bytes. Lets us
+    reject a mistyped/wrong code before writing anything to the module.
+    """
+    if not code or len(code) != 16:
+        return False
+    b = code.encode("ascii", "ignore")
+    if len(b) != 16:
+        return False
+    s = sum(b[1:15]) & 0xFF
+    try:
+        return int(code[0] + code[15], 16) == ((-s) & 0xFF)
+    except ValueError:
+        return False

@@ -11,7 +11,7 @@ from bleak.exc import BleakError
 from bleak_retry_connector import BleakClientWithServiceCache, establish_connection
 
 from . import const
-from .crypto import SessionKeys, generate_key, master_write, passkey_write
+from .crypto import SessionKeys, generate_key, master_write, passkey_write, valid_secret_code
 from .protocol import action_frame, cpar_frame, info_frame, init_frame, iter_frames
 
 _LOGGER = logging.getLogger(__name__)
@@ -137,6 +137,14 @@ async def provision(target: BLEDevice | str, secret_code: str, *,
 
     client = None
     step(f"start (secret code = {len(secret_code)} chars, fresh passkey generated)")
+    if not valid_secret_code(secret_code):
+        report["code_valid"] = False
+        report["error"] = ("secret code failed its checksum -- it is likely mistyped or not a valid "
+                           "16-char KUBE card code. Nothing was written to the module.")
+        step(report["error"])
+        return report
+    report["code_valid"] = True
+    step("secret code checksum OK")
     try:
         dev = target if isinstance(target, BLEDevice) else \
             await BleakScanner.find_device_by_address(str(target), timeout=15.0)
