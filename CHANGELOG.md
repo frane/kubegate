@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.4
+
+Provisioning now verifies on a fresh connection.
+
+- After writing the new passkey, provision disconnects and reconnects before the auth check. On some modules a newly written passkey only takes effect on the next connection, so the same-session verify could report SEC=0 even though the key was stored. The reconnect also makes the check exercise the same path control uses.
+
+
 ## 0.2.3
 
 All BLE writes are now acknowledged (write-with-response).

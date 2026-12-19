@@ -216,6 +216,21 @@ async def provision(target: BLEDevice | str, secret_code: str, *,
         report["written"] = True
 
         if verify:
+            # Verify on a FRESH connection, not the one that wrote the passkey.
+            # On some modules (observed on KUBELU) a newly written passkey only
+            # takes effect on the next connection; verifying in the same session
+            # then fails with SEC=0 even though the key was stored correctly.
+            # Reconnecting also makes the check exercise the exact path control
+            # uses, so a pass here means control will work.
+            step("reconnecting before verify (new passkey takes effect on a fresh connection)")
+            try:
+                await client.disconnect()
+            except Exception:  # noqa: BLE001
+                pass
+            await asyncio.sleep(1.0)
+            client = await asyncio.wait_for(
+                establish_connection(BleakClientWithServiceCache, dev, name, max_attempts=3), timeout)
+            step("reconnected; running auth handshake")
             nonce = bytes(await client.read_gatt_char(const.CHAR_NONCE))
             step(f"verifying: nonce={nonce.hex()} ({len(nonce)} bytes), writing auth token (f1170005)")
             keys = SessionKeys(passkey, serial, nonce)
