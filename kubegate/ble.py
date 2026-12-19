@@ -217,11 +217,10 @@ async def provision(target: BLEDevice | str, secret_code: str, *,
 
         if verify:
             # Verify on a FRESH connection, not the one that wrote the passkey.
-            # On some modules (observed on KUBELU) a newly written passkey only
-            # takes effect on the next connection; verifying in the same session
-            # then fails with SEC=0 even though the key was stored correctly.
-            # Reconnecting also makes the check exercise the exact path control
-            # uses, so a pass here means control will work.
+            # The connection that writes the passkey is not guaranteed to have it
+            # active yet, so a same-session SEC read can report 0 even though the
+            # key was stored correctly. A fresh connection is also exactly the
+            # path control uses, so a pass here means control will work.
             step("reconnecting before verify (new passkey takes effect on a fresh connection)")
             try:
                 await client.disconnect()
