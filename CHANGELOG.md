@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.1
+
+Take-over of an already-paired (SET) module now works too, not just fresh/unset ones.
+
+- provision(): on a SET module the master key is written in the master-authorised form (byte-for-byte like the official app); the passkey state is re-read after the master write before setting the new passkey.
+- A module that does not accept the take-over is reported clearly (error_masterkey) instead of a false success.
+- Verified end-to-end on hardware: take-over + control with the new passkey.
+
+
 ## 0.2.0
 
 Local BLE only. Cloud removed.
