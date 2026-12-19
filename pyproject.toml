@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kubegate"
-version = "0.2.4"
+version = "0.2.5"
 description = "Control Key Automation KUBE gate modules (AVO, Easy, Key Automation, Levada) locally over BLE."
 readme = "README.md"
 requires-python = ">=3.11"

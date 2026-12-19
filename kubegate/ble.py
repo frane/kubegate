@@ -216,32 +216,36 @@ async def provision(target: BLEDevice | str, secret_code: str, *,
         report["written"] = True
 
         if verify:
-            # Verify on a FRESH connection, not the one that wrote the passkey.
-            # The connection that writes the passkey is not guaranteed to have it
-            # active yet, so a same-session SEC read can report 0 even though the
-            # key was stored correctly. A fresh connection is also exactly the
-            # path control uses, so a pass here means control will work.
-            step("reconnecting before verify (new passkey takes effect on a fresh connection)")
+            # Verify with the REAL control handshake on a fresh connection, not a
+            # stripped inline one. The control handshake subscribes to the status
+            # notify (f1110021) BEFORE writing the auth token, matching the vendor
+            # app; some firmware requires that, so a stripped verify can read
+            # SEC=0 even though the key was stored. Reusing KubeBleDevice means the
+            # check exercises exactly the path control uses -- a pass here means
+            # control will work.
+            step("reconnecting for verify (full control handshake)")
             try:
                 await client.disconnect()
             except Exception:  # noqa: BLE001
                 pass
+            client = None
             await asyncio.sleep(1.0)
-            client = await asyncio.wait_for(
-                establish_connection(BleakClientWithServiceCache, dev, name, max_attempts=3), timeout)
-            step("reconnected; running auth handshake")
-            nonce = bytes(await client.read_gatt_char(const.CHAR_NONCE))
-            step(f"verifying: nonce={nonce.hex()} ({len(nonce)} bytes), writing auth token (f1170005)")
-            keys = SessionKeys(passkey, serial, nonce)
-            await client.write_gatt_char(const.CHAR_TOKEN, keys.token, response=True)
+            verifier = KubeBleDevice(dev, passkey)
             try:
-                sec = bytes(await client.read_gatt_char(const.CHAR_SEC))
-                report["verified"] = bool(sec and sec[0] == 1)
-                step(f"security status byte = {sec.hex() if sec else '(empty)'} "
-                     f"-> verified = {report['verified']}")
+                await verifier.connect()
+                report["verified"] = True
+                step("auth handshake authenticated (SEC=1) -> verified = True")
+            except KubeAuthError:
+                report["verified"] = False
+                step("gate rejected the auth handshake (SEC=0) -> verified = False")
             except Exception as verr:  # noqa: BLE001
                 report["verified"] = None
-                step(f"could not read security status ({type(verr).__name__}) — verification inconclusive")
+                step(f"verify handshake inconclusive ({type(verr).__name__})")
+            finally:
+                try:
+                    await verifier.disconnect()
+                except Exception:  # noqa: BLE001
+                    pass
             report["ok"] = report.get("verified") is True
         else:
             report["ok"] = True

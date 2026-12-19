@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.5
+
+Provisioning verifies with the full control handshake.
+
+- The post-provision verify was a stripped handshake that skipped subscribing to the status notify before writing the auth token. Control already does it the full way, and so does the vendor app; some firmware requires it, so the stripped verify could report SEC=0 even though the key was stored. Verify now reuses the same connect path control uses.
+
+
 ## 0.2.4
 
 Provisioning now verifies on a fresh connection.
