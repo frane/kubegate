@@ -209,8 +209,10 @@ async def provision(target: BLEDevice | str, secret_code: str, *,
             return report
 
         pwrite = passkey_write(passkey, masterkey, serial)
-        step(f"writing new passkey -> f1170004 ({len(pwrite)} bytes, no response)")
-        await client.write_gatt_char(const.CHAR_PASSKEY, pwrite, response=False)
+        step(f"writing new passkey -> f1170004 ({len(pwrite)} bytes, with response)")
+        # ACKed: a dropped no-response write on a weak adapter leaves the module
+        # without the new passkey, so the in-session verify then fails (SEC=0).
+        await client.write_gatt_char(const.CHAR_PASSKEY, pwrite, response=True)
         report["written"] = True
 
         if verify:
@@ -346,8 +348,10 @@ class KubeBleDevice:
             raise BleakError("not connected")
         enc = self._keys.encrypt(frame)
         for i in range(0, len(enc), _CHUNK):
+            # ACKed write: on a weak adapter a no-response command chunk can be
+            # dropped, so the gate silently misses the command.
             await self._client.write_gatt_char(
-                const.CHAR_COMMAND, enc[i:i + _CHUNK], response=False
+                const.CHAR_COMMAND, enc[i:i + _CHUNK], response=True
             )
             if i + _CHUNK < len(enc):
                 await asyncio.sleep(0.04)

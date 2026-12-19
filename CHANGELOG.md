@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.3
+
+All BLE writes are now acknowledged (write-with-response).
+
+- The new-passkey write during provisioning and the command writes were still fire-and-forget; on a weak adapter a dropped write left the module without the key (provision verify failed with SEC=0) or made it silently miss a command. They are acknowledged now, so the stack retries lost packets.
+
+
 ## 0.2.2
 
 More robust Bluetooth handshake on weak links.
