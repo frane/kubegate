@@ -7,3 +7,5 @@ build/
 dist/
 scripts/
 test_provision.py
+provision_test.py
+control_test.py
